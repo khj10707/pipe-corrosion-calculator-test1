@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TML 부식 추세 예측 도구</title>
+<style>
+    body{
+        font-family: Arial, sans-serif;
+        margin:20px;
+        background:#f5f7fa;
+    }
+    h1,h2{
+        color:#1f4e79;
+    }
+    .card{
+        background:#fff;
+        border-radius:8px;
+        padding:15px;
+        margin-bottom:15px;
+        box-shadow:0 2px 5px rgba(0,0,0,0.1);
+    }
+    textarea{
+        width:100%;
+        height:220px;
+        font-family:Consolas, monospace;
+    }
+    input{
+        padding:6px;
+        width:120px;
+    }
+    button{
+        background:#1f4e79;
+        color:white;
+        border:none;
+        padding:10px 20px;
+        border-radius:5px;
+        cursor:pointer;
+    }
+    button:hover{
+        background:#163a5a;
+    }
+    table{
+        width:100%;
+        border-collapse:collapse;
+        margin-top:10px;
+    }
+    th, td{
+        border:1px solid #ccc;
+        padding:8px;
+        text-align:center;
+    }
+    th{
+        background:#e9eef5;
+    }
+    canvas{
+        border:1px solid #ccc;
+        background:white;
+        margin-top:10px;
+        max-width:100%;
+    }
+</style>
+</head>
+<body>
+
+<h1>TML 부식 추세 예측 도구</h1>
+
+<div class="card">
+    <h2>입력</h2>
+
+    <p><b>CSV 형식</b> (TML_ID, 측정일, 두께mm)</p>
+
+    <textarea id="csvInput">TML-001,2020-01-01,10.2
+TML-001,2021-01-01,9.9
+TML-001,2022-01-01,9.6
+TML-001,2023-01-01,9.3
+TML-002,2020-01-01,12.5
+TML-002,2021-01-01,12.3
+TML-002,2022-01-01,12.1
+TML-002,2023-01-01,11.9</textarea>
+
+    <br><br>
+
+    최소요구두께(mm):
+    <input type="number" id="minThickness" step="0.01" value="8">
+
+    <button onclick="analyze()">분석 실행</button>
+</div>
+
+<div class="card">
+    <h2>도달 임박 순 결과</h2>
+    <div id="resultTable"></div>
+</div>
+
+<div class="card">
+    <h2>추세 그래프</h2>
+
+    TML 선택 :
+    <select id="tmlSelect" onchange="drawSelectedChart()"></select>
+
+    <br><br>
+    <canvas id="chart" width="1000" height="500"></canvas>
+</div>
+
+<script>
+
+let analysisResults = {};
+
+function parseCSV(text){
+    const rows = text.trim().split(/\r?\n/);
+
+    return rows.map(r=>{
+        const c = r.split(",");
+        return {
+            tml: c[0].trim(),
+            date: new Date(c[1].trim()),
+            thickness: parseFloat(c[2])
+        };
+    });
+}
+
+function linearRegression(points){
+
+    const n = points.length;
+
+    let sumX=0,sumY=0,sumXY=0,sumXX=0;
+
+    points.forEach(p=>{
+        sumX += p.x;
+        sumY += p.y;
+        sumXY += p.x*p.y;
+        sumXX += p.x*p.x;
+    });
+
+    const slope =
+        (n*sumXY - sumX*sumY) /
+        (n*sumXX - sumX*sumX);
+
+    const intercept =
+        (sumY - slope*sumX) / n;
+
+    return {slope, intercept};
+}
+
+function analyze(){
+
+    const minThickness =
+        parseFloat(document.getElementById("minThickness").value);
+
+    const data =
+        parseCSV(document.getElementById("csvInput").value);
+
+    const grouped = {};
+
+    data.forEach(r=>{
+        if(!grouped[r.tml]) grouped[r.tml]=[];
+        grouped[r.tml].push(r);
+    });
+
+    analysisResults = {};
+
+    Object.keys(grouped).forEach(tml=>{
+
+        const records =
+            grouped[tml].sort((a,b)=>a.date-b.date);
+
+        const baseDate = records[0].date;
+
+        const points = records.map(r=>({
+            x:(r.date-baseDate)/(1000*60*60*24*365.25),
+            y:r.thickness
+        }));
+
+        const reg = linearRegression(points);
+
+        const corrosionRate = -reg.slope;
+
+        let reachYear = null;
+
+        if(reg.slope < 0){
+
+            const xReach =
+                (minThickness - reg.intercept) / reg.slope;
+
+            const reachDate =
+                new Date(baseDate.getTime() +
+                xReach * 365.25*24*60*60*1000);
+
+            reachYear = reachDate.getFullYear();
+        }
+
+        analysisResults[tml] = {
+            records,
+            regression: reg,
+            corrosionRate,
+            reachYear
+        };
+    });
+
+    renderTable();
+    populateTmlList();
+    drawSelectedChart();
+}
+
+function renderTable(){
+
+    const rows = [];
+
+    Object.entries(analysisResults).forEach(([tml,r])=>{
+
+        rows.push({
+            tml,
+            corrosionRate:r.corrosionRate,
+            reachYear:r.reachYear,
+            yearsRemaining:
+                r.reachYear ? r.reachYear - new Date().getFullYear() : 9999
+        });
+    });
+
+    rows.sort((a,b)=>a.yearsRemaining-b.yearsRemaining);
+
+    let html = `
+    <table>
+        <tr>
+            <th>TML</th>
+            <th>연 부식속도 (mm/yr)</th>
+            <th>최소요구두께 도달 예상연도</th>
+        </tr>`;
+
+    rows.forEach(r=>{
+
+        html += `
+        <tr>
+            <td>${r.tml}</td>
+            <td>${r.corrosionRate.toFixed(4)}</td>
+            <td>${r.reachYear ?? "-"}</td>
+        </tr>`;
+    });
+
+    html += "</table>";
+
+    document.getElementById("resultTable").innerHTML = html;
+}
+
+function populateTmlList(){
+
+    const sel = document.getElementById("tmlSelect");
+
+    sel.innerHTML = "";
+
+    Object.keys(analysisResults).forEach(tml=>{
+
+        const opt = document.createElement("option");
+        opt.value = tml;
+        opt.textContent = tml;
+        sel.appendChild(opt);
+    });
+}
+
+function drawSelectedChart(){
+
+    const tml =
+        document.getElementById("tmlSelect").value;
+
+    if(!tml || !analysisResults[tml]) return;
+
+    const result = analysisResults[tml];
+
+    const canvas =
+        document.getElementById("chart");
+
+    const ctx = canvas.getContext("2d");
+
+    const W = canvas.width;
+    const H = canvas.height;
+
+    ctx.clearRect(0,0,W,H);
+
+    const pad = 60;
+
+    const records = result.records;
+
+    const minDate = records[0].date;
+    const maxDate = records[records.length-1].date;
+
+    const years =
+        records.map(r=>
+            (r.date-minDate)/(1000*60*60*24*365.25));
+
+    const thk =
+        records.map(r=>r.thickness);
+
+    const maxX = Math.max(...years);
+    const minY = Math.min(...thk)-0.5;
+    const maxY = Math.max(...thk)+0.5;
+
+    function sx(x){
+        return pad +
+        (x/maxX)*(W-pad*2 || 1);
+    }
+
+    function sy(y){
+        return H-pad -
+        ((y-minY)/(maxY-minY))*(H-pad*2);
+    }
+
+    ctx.strokeStyle="#000";
+    ctx.beginPath();
+    ctx.moveTo(pad,pad);
+    ctx.lineTo(pad,H-pad);
+    ctx.lineTo(W-pad,H-pad);
+    ctx.stroke();
+
+    ctx.fillStyle="#000";
+    ctx.fillText("두께(mm)",10,20);
+    ctx.fillText("시간(년)",W-80,H-20);
+
+    ctx.strokeStyle="blue";
+    ctx.fillStyle="blue";
+
+    ctx.beginPath();
+
+    years.forEach((x,i)=>{
+
+        const px=sx(x);
+        const py=sy(thk[i]);
+
+        if(i===0) ctx.moveTo(px,py);
+        else ctx.lineTo(px,py);
+
+        ctx.beginPath();
+        ctx.arc(px,py,4,0,Math.PI*2);
+        ctx.fill();
+
+        ctx.beginPath();
+        if(i===0) ctx.moveTo(px,py);
+        else ctx.lineTo(px,py);
+    });
+
+    ctx.stroke();
+
+    const reg = result.regression;
+
+    const y1 = reg.intercept;
+    const y2 = reg.intercept + reg.slope*maxX;
+
+    ctx.strokeStyle="red";
+    ctx.beginPath();
+    ctx.moveTo(sx(0), sy(y1));
+    ctx.lineTo(sx(maxX), sy(y2));
+    ctx.stroke();
+
+    ctx.fillStyle="red";
+    ctx.fillText("추세선",W-130,40);
+
+    ctx.fillStyle="blue";
+    ctx.fillText("측정값",W-130,60);
+
+    ctx.fillStyle="#000";
+    ctx.fillText(
+        `연 부식속도 : ${result.corrosionRate.toFixed(4)} mm/yr`,
+        70,25
+    );
+}
+
+analyze();
+
+</script>
+
+</body>
+</html>
